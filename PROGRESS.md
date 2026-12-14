@@ -1,10 +1,12 @@
 # PROGRESS — Cobro (Stellar Hacks: Full Orbit)
-- [x] Soroban contract (contracts/cobro), 6 unit tests pass, typed events
-- [x] Deployed testnet: CAY4CBB54OCSEYCQH6W6ESBEMAJ6X27HJKCVMHYORAQEEMK5QA5XUNVH (keys: stellar CLI aliases cobro-deployer, cobro-buyer)
-- [x] Web app (web/) live on GitHub Pages: https://mikelson2611.github.io/cobro-stellar/ (gh-pages branch; redeploy = build with VITE_BASE=/cobro-stellar/ and push dist to gh-pages)
-- [x] E2E demo recorded: video/cobro-demo.mp4 and docs/cobro-demo.mp4 (invoice #3 escrow paid + released from live app)
-- [x] README, AGENTS.md, LICENSE, CI workflow
-- [ ] Submission period opens 2026-12-14 16:00 UTC; judges score only work done during the hackathon -> add more commits after that (Spanish UI, dispute flag, notifications, mainnet deploy)
-- [ ] DoraHacks BUIDL submission (needs browser + account)
-Native XLM SAC testnet: CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
-USDC (Circle testnet) SAC: CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA
+Updated 2026-12-14 10:25 AM (UTC-4)
+- [x] Contract v1 (no arbiter) testnet CAY4CBB5…NVH — superseded
+- [x] Contract v2 with arbiter (dispute/resolve/by_arbiter), 8 tests: testnet CCWF6GA3A7FDNL3KMU3ZRPGOCZXLT7Z6D3427IUFQO45TWKGPSZLX4EC (deploy tx 63dff89c…)
+- [x] Web v2 live: https://mikelson2611.github.io/cobro-stellar/ — ES/EN UI, arbiter + dispute flows, XLM->USDC DEX swap, auto trustline, Arbitrate page
+- [x] E2E demo v2 recorded against live site: /workspace/stellar-orbit/cobro-demo-v2.mp4 (83 s), also docs/cobro-demo.mp4 in repo
+- [x] README + AGENTS.md updated; BUIDL text: /workspace/stellar-orbit/BUIDL.md
+- [ ] Mainnet: NOT deployed (needs funded mainnet XLM account; none available at no cost)
+- [ ] CI workflow inactive (gh token lacks workflow scope) — file at ci/github-actions-ci.yml
+- [ ] DoraHacks BUIDL submission (browser; parent/Goku)
+- RISK: rules say only work during the submission period (opens 2026-12-14 16:00 UTC = 12:00 PM RD) is scored; all commits so far are before that. Make further real commits after 12 PM RD (e.g. notifications, UI paging) and mention in BUIDL if asked.
+Keys: stellar CLI aliases cobro-deployer, cobro-buyer (testnet only). Redeploy web: cd web && VITE_BASE=/cobro-stellar/ npx vite build; push dist to gh-pages.
