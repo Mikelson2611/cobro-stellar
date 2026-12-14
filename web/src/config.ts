@@ -13,7 +13,7 @@ const TESTNET: NetConfig = {
   rpcUrl: "https://soroban-testnet.stellar.org",
   horizonUrl: "https://horizon-testnet.stellar.org",
   explorer: "https://stellar.expert/explorer/testnet",
-  contractId: import.meta.env.VITE_CONTRACT_ID ?? "CAY4CBB54OCSEYCQH6W6ESBEMAJ6X27HJKCVMHYORAQEEMK5QA5XUNVH",
+  contractId: import.meta.env.VITE_CONTRACT_ID ?? "CCWF6GA3A7FDNL3KMU3ZRPGOCZXLT7Z6D3427IUFQO45TWKGPSZLX4EC",
   // Any existing account works as the source for read-only simulations.
   readAccount: "GCIQ6BFOKLYQWWJD2MC4MILXBVRL5HOHZQIZZOWM2XKAZHGNBV7IO7P7",
   friendbot: "https://friendbot.stellar.org",

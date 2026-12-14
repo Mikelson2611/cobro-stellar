@@ -6,12 +6,12 @@ import { NET, type TokenInfo } from "./config";
 export const server = new rpc.Server(NET.rpcUrl);
 const contract = () => new Contract(NET.contractId);
 
-export type Status = "Open" | "Paid" | "Escrowed" | "Released" | "Refunded" | "Cancelled";
-const STATUS: Status[] = ["Open", "Paid", "Escrowed", "Released", "Refunded", "Cancelled"];
+export type Status = "Open" | "Paid" | "Escrowed" | "Released" | "Refunded" | "Cancelled" | "Disputed" | "Resolved";
+const STATUS: Status[] = ["Open", "Paid", "Escrowed", "Released", "Refunded", "Cancelled", "Disputed", "Resolved"];
 
 export interface Invoice {
   id: number; merchant: string; token: string; amount: bigint; memo: string;
-  reviewSecs: number; expiresAt: number; status: Status; payer?: string; createdAt: number; paidAt: number;
+  reviewSecs: number; expiresAt: number; status: Status; payer?: string; createdAt: number; paidAt: number; arbiter?: string; refundBps: number;
 }
 
 export type Signer = (txXdr: string) => Promise<string>;
@@ -23,6 +23,7 @@ function toInvoice(raw: any): Invoice {
     reviewSecs: Number(raw.review_secs), expiresAt: Number(raw.expires_at),
     status: typeof st === "number" ? STATUS[st] : (st as Status),
     payer: raw.payer ?? undefined, createdAt: Number(raw.created_at), paidAt: Number(raw.paid_at),
+    arbiter: raw.arbiter ?? undefined, refundBps: Number(raw.refund_bps ?? 0),
   };
 }
 
@@ -67,7 +68,9 @@ const ERRORS: Record<string, string> = {
   "#1": "Invoice not found", "#2": "Amount must be greater than zero", "#3": "This invoice is no longer open",
   "#4": "This invoice is not in escrow", "#5": "Only the payer can do this", "#6": "The buyer review window is still active",
   "#7": "Memo is too long (max 140 chars)", "#8": "Review window too long (max 90 days)",
-  "#9": "You cannot pay your own invoice", "#10": "This payment link has expired",
+  "#9": "You cannot pay your own invoice (or one you arbitrate)", "#10": "This payment link has expired",
+  "#11": "Arbiter needs buyer protection on and must be a different address", "#12": "This invoice has no arbiter",
+  "#13": "This invoice is not in dispute", "#14": "The review window is over", "#15": "Invalid split",
 };
 export function prettyError(msg: string): string {
   const m = msg.match(/Error\(Contract, (#\d+)\)/);
@@ -86,11 +89,15 @@ export const api = {
   count: async () => Number(await read(NET.contractId, "count")),
   byMerchant: async (m: string, start = 0, limit = 50) =>
     ((await read(NET.contractId, "by_merchant", [addr(m), u32(start), u32(limit)])) as any[]).map(toInvoice),
+  byArbiter: async (a: string, start = 0, limit = 50) =>
+    ((await read(NET.contractId, "by_arbiter", [addr(a), u32(start), u32(limit)])) as any[]).map(toInvoice),
   byPayer: async (p: string, start = 0, limit = 50) =>
     ((await read(NET.contractId, "by_payer", [addr(p), u32(start), u32(limit)])) as any[]).map(toInvoice),
-  create: (src: string, s: Signer, token: string, amount: bigint, memo: string, reviewSecs: number, expiresAt: number) =>
+  create: (src: string, s: Signer, token: string, amount: bigint, memo: string, reviewSecs: number, expiresAt: number, arbiter?: string) =>
     invoke(src, s, "create", [addr(src), addr(token), nativeToScVal(amount, { type: "i128" }),
-      nativeToScVal(memo, { type: "string" }), u64(reviewSecs), u64(expiresAt)]),
+      nativeToScVal(memo, { type: "string" }), u64(reviewSecs), u64(expiresAt), arbiter ? addr(arbiter) : xdr.ScVal.scvVoid()]),
+  dispute: (src: string, s: Signer, id: number) => invoke(src, s, "dispute", [u64(id)]),
+  resolve: (src: string, s: Signer, id: number, refundBps: number) => invoke(src, s, "resolve", [u64(id), u32(refundBps)]),
   pay: (src: string, s: Signer, id: number) => invoke(src, s, "pay", [u64(id), addr(src)]),
   release: (src: string, s: Signer, id: number) => invoke(src, s, "release", [u64(id)]),
   claim: (src: string, s: Signer, id: number) => invoke(src, s, "claim", [u64(id)]),
@@ -120,4 +127,29 @@ export function parseAmount(s: string, decimals: number): bigint {
   const [w, f = ""] = t.split(".");
   if (f.length > decimals) throw new Error(`Max ${decimals} decimals`);
   return BigInt(w) * 10n ** BigInt(decimals) + BigInt(f.padEnd(decimals, "0") || "0");
+}
+
+/** Quote: how much XLM is needed to receive exactly `amount` of a classic asset through the Stellar DEX. */
+export async function quoteSwap(token: TokenInfo, amount: bigint): Promise<{ xlm: string; path: any[] } | null> {
+  if (!token.classic) return null;
+  const dest = fmt(amount, token.decimals).replace(/,/g, "");
+  const u = NET.horizonUrl + "/paths/strict-receive?source_assets=native&destination_asset_type=credit_alphanum4" +
+    "&destination_asset_code=" + token.classic.code + "&destination_asset_issuer=" + token.classic.issuer + "&destination_amount=" + dest;
+  const r = await fetch(u); if (!r.ok) return null;
+  const rec = (await r.json())?._embedded?.records ?? [];
+  if (!rec.length) return null;
+  rec.sort((a: any, b: any) => Number(a.source_amount) - Number(b.source_amount));
+  return { xlm: rec[0].source_amount, path: rec[0].path };
+}
+
+/** Swap XLM -> asset on the Stellar DEX (path payment to self), max 2% slippage over the quote. */
+export async function swapXlmFor(src: string, sign: Signer, token: TokenInfo, amount: bigint): Promise<TxResult> {
+  const q = await quoteSwap(token, amount);
+  if (!q) throw new Error("No DEX liquidity for this swap right now");
+  const sendMax = (Number(q.xlm) * 1.02).toFixed(7);
+  const path = q.path.map((p: any) => (p.asset_type === "native" ? Asset.native() : new Asset(p.asset_code, p.asset_issuer)));
+  return submit(src, sign, Operation.pathPaymentStrictReceive({
+    sendAsset: Asset.native(), sendMax, destination: src,
+    destAsset: new Asset(token.classic!.code, token.classic!.issuer), destAmount: fmt(amount, token.decimals).replace(/,/g, ""), path,
+  }), false);
 }
