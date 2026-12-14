@@ -52,6 +52,9 @@ const D = {
   arbTitle: ["Facturas donde eres árbitro", "Invoices you arbitrate"], arbHint: ["Cuando un comprador abre una disputa, tú decides cómo se reparte el escrow. Tu dirección:", "When a buyer opens a dispute you decide how the escrow is split. Your address:"],
   noArb: ["Nadie te ha puesto como árbitro todavía.", "Nobody has named you as arbiter yet."],
   aboutTitle: ["Cómo funciona Cobro", "How Cobro works"],
+  notifOn: ["🔔 Activar avisos", "🔔 Enable alerts"], notifActive: ["🔔 Avisos activos", "🔔 Alerts on"], notifBlocked: ["Avisos bloqueados en el navegador", "Notifications are blocked in this browser"],
+  ev_paid: ["💸 Pago recibido", "💸 Payment received"], ev_escrowed: ["🛡 Pago en escrow", "🛡 Payment in escrow"], ev_disputed: ["⚖️ Disputa abierta", "⚖️ Dispute opened"],
+  ev_released: ["✅ Fondos liberados", "✅ Funds released"], ev_resolved: ["⚖️ Disputa resuelta", "⚖️ Dispute resolved"], isNew: ["nuevo", "new"],
 };
 export type Key = keyof typeof D;
 export function t(k: Key, vars: Record<string, string | number> = {}): string {

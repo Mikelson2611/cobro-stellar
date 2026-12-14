@@ -20,6 +20,7 @@ Escrow mode solves the "who pays first?" problem between strangers on social com
 | Optional arbiter: buyer opens a dispute inside the review window, funds freeze (seller can't claim), arbiter splits 0–100% | ✅ |
 | Pay with XLM when the invoice is in USDC: in-app swap through the Stellar DEX (`pathPaymentStrictReceive`, 2% max slippage) | ✅ (testnet DEX) |
 | Seller automatically gets the USDC trustline when creating a USDC link (otherwise payments would fail) | ✅ |
+| Payment notifications: while the app is open the seller's invoices are re-read from the contract every 20 s; new payments, escrow deposits, disputes and settlements trigger an in-app alert, a counter on the nav, highlighted rows and (opt-in) a browser notification | ✅ unit tests + testnet e2e (`web/e2e/notify-check.mjs`) |
 | Spanish / English UI (auto-detects browser language, toggle in header) | ✅ |
 | Arbitrate page: every invoice where you are the arbiter | ✅ |
 | Direct payment links (funds go straight to seller) | ✅ |
@@ -74,8 +75,9 @@ web/e2e/demo.mjs   Puppeteer end-to-end script that drives the live app (seller 
 Prereqs: Rust (rustup, target `wasm32v1-none`), [Stellar CLI](https://developers.stellar.org/docs/tools/cli) ≥ 23, Node ≥ 20.
 
 ```bash
-# 1. Contract tests
+# 1. Contract tests + web unit tests
 cargo test
+(cd web && npm install && npm test)
 
 # 2. Front-end against the already-deployed testnet contract (the one command for the demo)
 cd web && npm install && npm run dev        # open http://localhost:5173 and click "Try with test wallet"
@@ -109,7 +111,7 @@ The contract has no admin and no network-specific code. Mainnet = deploy the sam
 - Real browser-extension wallets (Varial/Freighter etc.) are integrated through Stellar Wallets Kit following its docs, but our automated e2e can't drive an extension, so only the built-in **testnet test-wallet** path is tested end-to-end.
 - The arbiter is a person the seller names (a partner, a marketplace, a friend both sides trust). The buyer sees the arbiter on the pay page *before* paying. There is no decentralized arbitration; if there is no arbiter, disputes are off-chain and the seller can claim after the window.
 - The UI loads the newest 50 invoices per wallet (contract supports pagination; UI paging not built).
-- No notifications yet: the seller must open the dashboard to see payments (contract events are ready for an indexer/bot).
+- Notifications only work while a Cobro tab is open (no push server / service worker yet, by design: no backend). Telegram/email alerts are on the roadmap.
 
 ## Roadmap
 

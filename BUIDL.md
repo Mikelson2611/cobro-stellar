@@ -3,44 +3,59 @@
 ## BUIDL name
 Cobro
 
-## Tagline (short)
-Get paid in USDC with a link — with on-chain buyer protection and a trusted arbiter.
+## Tagline
+Get paid in USDC with a link. Buyer protection built in, settled on Stellar in seconds.
 
-## Track / category
-No tracks in this hackathon (open theme). If asked: Payments.
+## Category / track
+No tracks in this hackathon (open theme). Choose: Payments (or DeFi / Infrastructure if Payments is not offered).
 
 ## Links
-- GitHub (required): https://github.com/Mikelson2611/cobro-stellar
-- Live demo (testnet): https://mikelson2611.github.io/cobro-stellar/
-- Contract (testnet): CCWF6GA3A7FDNL3KMU3ZRPGOCZXLT7Z6D3427IUFQO45TWKGPSZLX4EC — https://stellar.expert/explorer/testnet/contract/CCWF6GA3A7FDNL3KMU3ZRPGOCZXLT7Z6D3427IUFQO45TWKGPSZLX4EC
-- Demo video: https://github.com/Mikelson2611/cobro-stellar/blob/master/docs/cobro-demo.mp4 (upload /workspace/stellar-orbit/cobro-demo-v2.mp4 to YouTube if the form wants a video URL)
+- GitHub: https://github.com/Mikelson2611/cobro-stellar
+- Live app (Stellar testnet): https://mikelson2611.github.io/cobro-stellar/
+- Contract (testnet): CCWF6GA3A7FDNL3KMU3ZRPGOCZXLT7Z6D3427IUFQO45TWKGPSZLX4EC
+  https://stellar.expert/explorer/testnet/contract/CCWF6GA3A7FDNL3KMU3ZRPGOCZXLT7Z6D3427IUFQO45TWKGPSZLX4EC
+- Demo video: https://github.com/Mikelson2611/cobro-stellar/blob/master/docs/cobro-demo.mp4
 
 ## Description
 
-**Cobro** ("to get paid" in Spanish) turns any Stellar wallet into a checkout for people who sell through WhatsApp, Instagram and email.
+**Cobro** (Spanish for "getting paid") helps freelancers, creators and small sellers turn a chat into a sale. You send a link, the customer pays in USDC, and you have the money in your wallet a few seconds later.
 
-**Problem.** Freelancers, creators and small sellers in Latin America get paid with bank transfers, PayPal (high fees, frozen funds) or by pasting a raw crypto address into a chat. Neither side knows what the payment is for, and between strangers nobody wants to pay first.
+### The money problem
+Freelancers and online sellers in Latin America sell through WhatsApp, Instagram and email, then lose money and time getting paid:
+- Card processors and PayPal take fees and can hold funds.
+- International bank transfers are slow.
+- Pasting a raw crypto address into a chat gives no invoice, no amount check and no receipt.
+- Between strangers nobody wants to pay first, so many sales never close.
 
-**What Cobro does.**
-- A seller creates an invoice on a Soroban contract (USDC, XLM or any Stellar asset, amount, memo, optional expiry) and gets a permanent link and QR, with one-tap WhatsApp sharing.
-- The buyer pays from any Stellar wallet through Stellar Wallets Kit (Varial/Freighter, xBull, Lobstr, Albedo, Hana, Ledger, WalletConnect). If they don't hold USDC, the pay page enables the trustline and swaps XLM to USDC on the Stellar DEX in one click.
-- **Buyer protection:** funds sit in contract escrow until the buyer releases them. The seller can refund, or claim after the review window if the buyer goes silent.
-- **Arbiter:** the seller can name a trusted third party, shown to the buyer before paying. The buyer can open a dispute inside the window, which freezes the funds, and the arbiter splits the escrow from 0 to 100%.
-- Seller dashboard with totals, escrow and dispute counts, and CSV export for bookkeeping. Pages for "My payments" and "Arbitrate".
-- Spanish and English UI.
-- No backend, no database, no custody: the contract is the backend.
+### How Cobro helps you get paid
+- **One link per sale.** Create an invoice (USDC, XLM or any Stellar asset, amount, description, optional expiry) and share the link, QR code or one-tap WhatsApp message.
+- **Fast, cheap settlement.** Payments are Stellar transactions: they confirm in seconds and network fees are a fraction of a cent. Direct invoices go straight to the seller's wallet. Cobro has no platform fee and never holds your money: there is no backend, only an open-source Soroban contract.
+- **Customers can pay even without USDC.** The pay page enables USDC in their wallet and swaps XLM to the exact USDC amount on the Stellar DEX in one click.
+- **Buyer protection that closes more sales.** Turn on escrow and the customer's payment is locked in the contract, where both sides can see it. The buyer releases it on delivery. If the buyer goes silent, the seller claims it after the review window (1–14 days). The seller can refund at any time.
+- **Disputes without chargebacks.** Optionally name a trusted arbiter, shown to the buyer before paying. The buyer can dispute inside the window, which freezes the funds, and the arbiter splits them 0–100%.
+- **Know the moment you're paid.** The seller dashboard shows money received, escrows and disputes. With the app open it alerts you to new payments, escrow deposits, disputes and settlements (in-app alerts plus opt-in browser notifications). CSV export covers bookkeeping.
+- **Spanish and English UI.**
 
-**Who it's for.** It's for us first: a small team in the Dominican Republic that sells a digital course and freelance dev gigs and wants one link that says what is paid, how much, in which asset, with a verifiable receipt. The same applies to any LatAm seller doing social commerce.
+### Who it's for
+It's for us first: a small team in the Dominican Republic that sells a digital course and freelance dev gigs and wants to be paid in dollars quickly and safely. It fits any freelancer or social-commerce seller who wants USDC payments without a payment processor in the middle.
 
-**What's verifiable.** 8 contract unit tests. Contract v2 is live on testnet. The demo video is an automated end-to-end run against the live site, with real testnet transactions for the USDC escrow, the DEX swap, the dispute and the arbiter resolution (hashes in the README).
+### What judges can verify
+- Contract v2 is live on testnet with 8 Rust unit tests: create, pay, release, claim, refund, cancel, dispute, resolve, plus seller, buyer and arbiter indexes.
+- The web app has unit tests for the notification logic.
+- The demo video is an automated run against the live site with real testnet transactions: USDC escrow link with arbiter, trustline, XLM→USDC DEX swap, payment, dispute and 50/50 resolution. Transaction hashes are in the README.
+- A second script (`web/e2e/notify-check.mjs`) checks that the dashboard alerts the seller when a payment lands.
 
-**Honest status.** Testnet only. Not on mainnet yet because we hold no XLM to deploy, though it's the same wasm with env vars. Not audited. Extension wallets are integrated but only the built-in testnet wallet is covered by our automated e2e.
+### Honest status
+- Testnet only. Not deployed to mainnet yet; it's the same wasm with env vars, but we haven't funded a mainnet account.
+- Not audited.
+- Extension wallets (Varial/Freighter, xBull, Lobstr, Albedo, Hana, Ledger, WalletConnect via Stellar Wallets Kit) are integrated, but our automated tests only cover the built-in testnet wallet.
+- Notifications work while a Cobro tab is open. There is no push server, by design (no backend).
 
-## How to run (for judges)
+## How to run
 ```
-cargo test                                   # contract tests
-cd web && npm install && npm run dev         # open http://localhost:5173, click "Try with test wallet"
+cargo test                                          # contract tests
+cd web && npm install && npm test && npm run dev    # open http://localhost:5173 → "Try with test wallet"
 ```
 
 ## Tech
-Rust / soroban-sdk 30, typed #[contractevent] events, Stellar CLI 30, TypeScript + Vite, @stellar/stellar-sdk 17, Stellar Wallets Kit 2.8, Stellar DEX path payments, Puppeteer + ffmpeg for the recorded e2e.
+Rust / soroban-sdk 30 with typed contract events · Stellar CLI 30 · TypeScript + Vite · @stellar/stellar-sdk 17 · Stellar Wallets Kit 2.8 · Stellar DEX path payments · Puppeteer + ffmpeg for recorded e2e.

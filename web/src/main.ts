@@ -5,6 +5,7 @@ import { NET, tokenByContract } from "./config";
 import { api, balance, addTrustline, fmt, parseAmount, prettyError, quoteSwap, swapXlmFor, type Invoice } from "./chain";
 import { connectBurner, connectKit, disconnect, restore, type Wallet } from "./wallet";
 import { lang, setLang, statusLabel, t } from "./i18n";
+import { diffInvoices, snapshotKey, type NotifyEvent, type Snapshot } from "./notify";
 
 let wallet: Wallet | null = null;
 const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
@@ -50,7 +51,49 @@ function renderWallet() {
     $("#disc").onclick = async () => { await disconnect(); wallet = null; onWallet(); };
   }
 }
-function onWallet() { renderWallet(); route(); }
+function onWallet() { renderWallet(); route(); startWatcher(); }
+
+// ---------- payment notifications ----------
+// While the app is open, re-read the seller's invoices from the contract every 20 s and tell them about
+// new payments, escrow deposits, disputes and settlements (in-app toast + optional browser notification).
+let watcher: number | undefined;
+let unread = new Set<number>();
+function startWatcher() {
+  clearInterval(watcher); unread.clear(); renderUnread();
+  if (!wallet) return;
+  watcher = setInterval(() => { if (document.visibilityState === "visible") checkPayments().catch(() => {}); }, 20000) as unknown as number;
+}
+async function checkPayments(list?: Invoice[]) {
+  if (!wallet) return;
+  const key = snapshotKey(NET.name, wallet.address);
+  const invoices = list ?? (await api.byMerchant(wallet.address));
+  const raw = localStorage.getItem(key);
+  const { events, next } = diffInvoices(raw ? (JSON.parse(raw) as Snapshot) : null, invoices);
+  localStorage.setItem(key, JSON.stringify(next));
+  if (!events.length) return;
+  events.forEach(notifyEvent);
+  if (!list && location.hash.replace(/^#\/?$/, "") === "" ) loadMine();
+}
+function notifyEvent(e: NotifyEvent) {
+  unread.add(e.id); renderUnread();
+  const tk = tokenByContract(e.invoice.token);
+  const body = "#" + e.id + " · " + fmt(e.invoice.amount, tk.decimals) + " " + tk.symbol + " · " + e.invoice.memo;
+  const title = t(("ev_" + e.kind) as any);
+  toast("<b>" + title + "</b><br>" + esc(body), e.kind === "disputed" ? "err" : "ok", 9000);
+  if ("Notification" in window && Notification.permission === "granted") {
+    const n = new Notification("Cobro — " + title, { body, tag: "cobro-" + e.id + "-" + e.kind });
+    n.onclick = () => { window.focus(); location.hash = "#/pay/" + e.id; };
+  }
+}
+function renderUnread() {
+  const a = document.querySelector('nav a[href="#/"]'); if (!a) return;
+  a.querySelector(".dot")?.remove();
+  if (unread.size) a.insertAdjacentHTML("beforeend", ' <span class="dot">' + unread.size + "</span>");
+}
+function notifButton(): string {
+  if (!("Notification" in window)) return "";
+  return '<button type="button" class="btn ghost sm" id="notif">' + (Notification.permission === "granted" ? t("notifActive") : t("notifOn")) + "</button> ";
+}
 
 function statusBadge(s: string) { return '<span class="badge ' + s.toLowerCase() + '">' + statusLabel(s) + "</span>"; }
 function amountOf(inv: Invoice) { const tk = tokenByContract(inv.token); return fmt(inv.amount, tk.decimals) + " " + tk.symbol; }
@@ -78,7 +121,7 @@ async function viewHome() {
     "<label>" + t("expires") + '<select name="expires"><option value="0">' + t("never") + '</option><option value="86400">' + t("in24") + '</option><option value="604800">' + t("in7") + '</option><option value="2592000">' + t("in30") + "</option></select></label>" +
     '<button class="btn primary wide" id="create-btn">' + (wallet ? t("create") : t("connectToCreate")) + "</button>" +
     '<div id="created"></div></form>' +
-    '<div class="card"><div class="row between"><h2>' + t("yourInvoices") + '</h2><div><button type="button" class="btn ghost sm" id="csv">' + t("exportCsv") + '</button> <button type="button" class="btn ghost sm" id="refresh">↻</button></div></div><div id="mine" class="list">' +
+    '<div class="card"><div class="row between"><h2>' + t("yourInvoices") + '</h2><div>' + notifButton() + '<button type="button" class="btn ghost sm" id="csv">' + t("exportCsv") + '</button> <button type="button" class="btn ghost sm" id="refresh">↻</button></div></div><div id="mine" class="list">' +
     (wallet ? '<p class="muted">' + t("loading") + "</p>" : '<p class="muted">' + t("connectToSee") + "</p>") + "</div></div></div>";
 
   const form = $("#create") as HTMLFormElement;
@@ -113,15 +156,27 @@ async function viewHome() {
   };
   $("#refresh").onclick = () => loadMine();
   $("#csv").onclick = () => exportCsv();
+  const nb = $("#notif");
+  if (nb) nb.onclick = async () => {
+    const p = await Notification.requestPermission();
+    nb.textContent = p === "granted" ? t("notifActive") : t("notifOn");
+    if (p === "denied") toast(t("notifBlocked"), "err");
+  };
   if (wallet) loadMine();
 }
 
 let mineCache: Invoice[] = [];
+let newIds = new Set<number>();
 async function loadMine() {
   if (!wallet) return;
   const el = $("#mine");
   try {
     mineCache = await api.byMerchant(wallet.address);
+    const fresh = new Set(unread); unread.clear(); renderUnread();
+    await checkPayments(mineCache);
+    for (const id of unread) fresh.add(id);
+    unread.clear(); renderUnread();
+    newIds = fresh;
     if (!mineCache.length) { el.innerHTML = '<p class="muted">' + t("noInvoices") + "</p>"; return; }
     const totals = new Map<string, bigint>();
     for (const i of mineCache) {
@@ -147,7 +202,7 @@ function invoiceRow(inv: Invoice) {
   if ((inv.status === "Escrowed" || inv.status === "Disputed") && isMerchant) actions.push('<button class="btn sm danger" data-act="refund" data-id="' + inv.id + '">' + t("refund") + "</button>");
   if (inv.status === "Escrowed" && isMerchant && now >= inv.paidAt + inv.reviewSecs) actions.push('<button class="btn sm primary" data-act="claim" data-id="' + inv.id + '">' + t("claim") + "</button>");
   if ((inv.status === "Escrowed" || inv.status === "Disputed") && isPayer) actions.push('<button class="btn sm primary" data-act="release" data-id="' + inv.id + '">' + t("release") + "</button>");
-  return '<div class="inv"><div><b>#' + inv.id + "</b> " + esc(inv.memo) + '<div class="muted sm">' + when(inv.createdAt) +
+  return '<div class="inv' + (newIds.has(inv.id) ? " new" : "") + '"><div><b>#' + inv.id + "</b> " + (newIds.has(inv.id) ? '<span class="badge open">' + t("isNew") + "</span> " : "") + esc(inv.memo) + '<div class="muted sm">' + when(inv.createdAt) +
     (inv.payer ? " · " + t("paidBy") + " " + accLink(inv.payer) : "") + (inv.reviewSecs ? " · 🛡 " + t("escrowTag") : "") + (inv.arbiter ? " · ⚖️ " + short(inv.arbiter) : "") +
     '</div></div><div class="right"><b>' + amountOf(inv) + "</b> " + statusBadge(inv.status) + '<div class="actions">' + actions.join("") + "</div></div></div>";
 }
