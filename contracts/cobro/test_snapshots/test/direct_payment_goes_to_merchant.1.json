@@ -74,7 +74,8 @@
                 },
                 {
                   "u64": "0"
-                }
+                },
+                "void"
               ]
             }
           },
@@ -272,6 +273,12 @@
                   },
                   {
                     "key": {
+                      "symbol": "arbiter"
+                    },
+                    "val": "void"
+                  },
+                  {
+                    "key": {
                       "symbol": "created_at"
                     },
                     "val": {
@@ -324,6 +331,14 @@
                     },
                     "val": {
                       "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4"
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "refund_bps"
+                    },
+                    "val": {
+                      "u32": 0
                     }
                   },
                   {

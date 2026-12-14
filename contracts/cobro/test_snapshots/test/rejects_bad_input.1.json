@@ -75,7 +75,8 @@
                 },
                 {
                   "u64": "0"
-                }
+                },
+                "void"
               ]
             }
           },
@@ -207,6 +208,12 @@
                   },
                   {
                     "key": {
+                      "symbol": "arbiter"
+                    },
+                    "val": "void"
+                  },
+                  {
+                    "key": {
                       "symbol": "created_at"
                     },
                     "val": {
@@ -258,6 +265,14 @@
                       "symbol": "payer"
                     },
                     "val": "void"
+                  },
+                  {
+                    "key": {
+                      "symbol": "refund_bps"
+                    },
+                    "val": {
+                      "u32": 0
+                    }
                   },
                   {
                     "key": {

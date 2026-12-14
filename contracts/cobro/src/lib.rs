@@ -34,6 +34,11 @@ pub enum Error {
     InvalidReviewWindow = 8,
     SelfPayment = 9,
     Expired = 10,
+    InvalidArbiter = 11,
+    NoArbiter = 12,
+    NotDisputed = 13,
+    ReviewWindowOver = 14,
+    InvalidSplit = 15,
 }
 
 #[contracttype]
@@ -46,6 +51,10 @@ pub enum Status {
     Released = 3,
     Refunded = 4,
     Cancelled = 5,
+    /// Buyer opened a dispute during the review window; funds frozen until the arbiter decides.
+    Disputed = 6,
+    /// Arbiter split the escrow between buyer and seller.
+    Resolved = 7,
 }
 
 #[contracttype]
@@ -64,6 +73,10 @@ pub struct Invoice {
     pub payer: Option<Address>,
     pub created_at: u64,
     pub paid_at: u64,
+    /// Optional neutral third party who can settle a dispute on an escrow invoice.
+    pub arbiter: Option<Address>,
+    /// Share of the escrow refunded to the buyer by the arbiter, in basis points (only for Resolved).
+    pub refund_bps: u32,
 }
 
 #[contracttype]
@@ -73,6 +86,7 @@ enum DataKey {
     Invoice(u64),
     Merchant(Address),
     Payer(Address),
+    Arbiter(Address),
 }
 
 #[contractevent]
@@ -103,6 +117,16 @@ pub struct InvoiceSettled {
     pub merchant: Address,
     pub id: u64,
     pub status: Status,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvoiceDisputed {
+    #[topic]
+    pub merchant: Address,
+    #[topic]
+    pub arbiter: Address,
+    pub id: u64,
 }
 
 #[contract]
@@ -157,6 +181,7 @@ impl Cobro {
         memo: String,
         review_secs: u64,
         expires_at: u64,
+        arbiter: Option<Address>,
     ) -> u64 {
         merchant.require_auth();
         if amount <= 0 {
@@ -167,6 +192,11 @@ impl Cobro {
         }
         if review_secs > MAX_REVIEW_SECS {
             panic_with_error!(&env, Error::InvalidReviewWindow);
+        }
+        if let Some(a) = &arbiter {
+            if review_secs == 0 || *a == merchant {
+                panic_with_error!(&env, Error::InvalidArbiter);
+            }
         }
         let id: u64 = env.storage().instance().get(&DataKey::Count).unwrap_or(0u64) + 1;
         env.storage().instance().set(&DataKey::Count, &id);
@@ -184,8 +214,13 @@ impl Cobro {
             payer: None,
             created_at: env.ledger().timestamp(),
             paid_at: 0,
+            arbiter: arbiter.clone(),
+            refund_bps: 0,
         };
         save(&env, &inv);
+        if let Some(a) = arbiter {
+            push_index(&env, DataKey::Arbiter(a), id);
+        }
         push_index(&env, DataKey::Merchant(merchant.clone()), id);
         InvoiceCreated { merchant, id, amount }.publish(&env);
         id
@@ -198,7 +233,7 @@ impl Cobro {
         if inv.status != Status::Open {
             panic_with_error!(&env, Error::NotOpen);
         }
-        if payer == inv.merchant {
+        if payer == inv.merchant || Some(payer.clone()) == inv.arbiter {
             panic_with_error!(&env, Error::SelfPayment);
         }
         let now = env.ledger().timestamp();
@@ -224,7 +259,7 @@ impl Cobro {
     /// Buyer confirms delivery: escrowed funds go to the merchant.
     pub fn release(env: Env, id: u64) {
         let mut inv = load(&env, id);
-        if inv.status != Status::Escrowed {
+        if inv.status != Status::Escrowed && inv.status != Status::Disputed {
             panic_with_error!(&env, Error::NotEscrowed);
         }
         let payer = inv.payer.clone().unwrap();
@@ -262,7 +297,7 @@ impl Cobro {
     /// Merchant refunds an escrowed payment back to the buyer (e.g. order could not be delivered).
     pub fn refund(env: Env, id: u64) {
         let mut inv = load(&env, id);
-        if inv.status != Status::Escrowed {
+        if inv.status != Status::Escrowed && inv.status != Status::Disputed {
             panic_with_error!(&env, Error::NotEscrowed);
         }
         inv.merchant.require_auth();
@@ -289,6 +324,52 @@ impl Cobro {
         InvoiceSettled { merchant: inv.merchant.clone(), id, status: inv.status }.publish(&env);
     }
 
+    /// Buyer opens a dispute during the review window. Requires an arbiter on the invoice.
+    /// Freezes the funds: the seller can no longer claim; the seller can still refund and the buyer can still release.
+    pub fn dispute(env: Env, id: u64) {
+        let mut inv = load(&env, id);
+        if inv.status != Status::Escrowed {
+            panic_with_error!(&env, Error::NotEscrowed);
+        }
+        let arbiter = match inv.arbiter.clone() {
+            Some(a) => a,
+            None => panic_with_error!(&env, Error::NoArbiter),
+        };
+        inv.payer.clone().unwrap().require_auth();
+        if env.ledger().timestamp() >= inv.paid_at + inv.review_secs {
+            panic_with_error!(&env, Error::ReviewWindowOver);
+        }
+        inv.status = Status::Disputed;
+        save(&env, &inv);
+        InvoiceDisputed { merchant: inv.merchant.clone(), arbiter, id }.publish(&env);
+    }
+
+    /// Arbiter settles a dispute: refund_bps / 10000 of the escrow goes back to the buyer, the rest to the seller.
+    pub fn resolve(env: Env, id: u64, refund_bps: u32) {
+        let mut inv = load(&env, id);
+        if inv.status != Status::Disputed {
+            panic_with_error!(&env, Error::NotDisputed);
+        }
+        if refund_bps > 10_000 {
+            panic_with_error!(&env, Error::InvalidSplit);
+        }
+        inv.arbiter.clone().unwrap().require_auth();
+        let to_buyer = inv.amount * refund_bps as i128 / 10_000;
+        let to_seller = inv.amount - to_buyer;
+        let client = token::Client::new(&env, &inv.token);
+        let me = env.current_contract_address();
+        if to_buyer > 0 {
+            client.transfer(&me, &inv.payer.clone().unwrap(), &to_buyer);
+        }
+        if to_seller > 0 {
+            client.transfer(&me, &inv.merchant, &to_seller);
+        }
+        inv.status = Status::Resolved;
+        inv.refund_bps = refund_bps;
+        save(&env, &inv);
+        InvoiceSettled { merchant: inv.merchant.clone(), id, status: inv.status }.publish(&env);
+    }
+
     pub fn get(env: Env, id: u64) -> Invoice {
         load(&env, id)
     }
@@ -300,6 +381,11 @@ impl Cobro {
     /// Invoices created by a merchant, newest first.
     pub fn by_merchant(env: Env, merchant: Address, start: u32, limit: u32) -> Vec<Invoice> {
         page(&env, DataKey::Merchant(merchant), start, limit.min(50))
+    }
+
+    /// Invoices where an address is the arbiter, newest first.
+    pub fn by_arbiter(env: Env, arbiter: Address, start: u32, limit: u32) -> Vec<Invoice> {
+        page(&env, DataKey::Arbiter(arbiter), start, limit.min(50))
     }
 
     /// Invoices paid by an address, newest first.
