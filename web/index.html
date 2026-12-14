@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#09090b" />
+  <title>Cobro — payment links & escrow on Stellar</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💸</text></svg>" />
+</head>
+<body>
+  <header class="top">
+    <a href="#/" class="brand">💸 <b>Cobro</b><span class="net" id="net"></span></a>
+    <nav><a href="#/">Get paid</a><a href="#/payments">My payments</a><a href="#/about">How it works</a></nav>
+    <div id="wallet"></div>
+  </header>
+  <main id="app"></main>
+  <div id="toast"></div>
+  <footer>Open source · <a href="https://github.com/Mikelson2611/cobro-stellar" target="_blank">GitHub</a> · contract <a id="contract-link" target="_blank"></a></footer>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
