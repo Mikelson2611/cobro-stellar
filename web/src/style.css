@@ -30,3 +30,4 @@ dl{display:grid;grid-template-columns:110px 1fr;gap:6px 10px;margin:16px 0;font-
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%) translateY(120px);background:#18181b;border:1px solid var(--line);padding:12px 18px;border-radius:12px;transition:.25s;max-width:90vw;z-index:10}
 #toast.show{transform:translateX(-50%) translateY(0)}#toast.ok{border-color:#166534}#toast.err{border-color:#7f1d1d}
 .spin{width:14px;height:14px;border:2px solid rgba(255,255,255,.3);border-top-color:#fff;border-radius:50%;display:inline-block;animation:s 0.8s linear infinite}@keyframes s{to{transform:rotate(360deg)}}
+.badge.disputed{background:#3a1d05;color:#fb923c}.badge.resolved{background:#1e1b4b;color:#a5b4fc}.resolve{margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:12px}

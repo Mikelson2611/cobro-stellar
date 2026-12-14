@@ -1,8 +1,10 @@
 import "./style.css";
 import QRCode from "qrcode";
+import { StrKey } from "@stellar/stellar-sdk";
 import { NET, tokenByContract } from "./config";
-import { api, balance, addTrustline, fmt, parseAmount, prettyError, type Invoice } from "./chain";
+import { api, balance, addTrustline, fmt, parseAmount, prettyError, quoteSwap, swapXlmFor, type Invoice } from "./chain";
 import { connectBurner, connectKit, disconnect, restore, type Wallet } from "./wallet";
+import { lang, setLang, statusLabel, t } from "./i18n";
 
 let wallet: Wallet | null = null;
 const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
@@ -11,7 +13,8 @@ const short = (a?: string) => (a ? a.slice(0, 4) + "…" + a.slice(-4) : "");
 const txLink = (h: string) => '<a target="_blank" href="' + NET.explorer + "/tx/" + h + '">' + h.slice(0, 10) + "…</a>";
 const accLink = (a: string) => '<a target="_blank" href="' + NET.explorer + "/account/" + a + '">' + short(a) + "</a>";
 const payUrl = (id: number) => location.origin + location.pathname + "#/pay/" + id;
-const when = (t: number) => (t ? new Date(t * 1000).toLocaleString() : "—");
+const when = (ts: number) => (ts ? new Date(ts * 1000).toLocaleString(lang === "es" ? "es-DO" : "en-US") : "—");
+const qrOf = (url: string) => QRCode.toDataURL(url, { margin: 1, width: 220, color: { dark: "#fafafa", light: "#09090b" } });
 
 function toast(html: string, kind: "ok" | "err" | "info" = "info", ms = 6000) {
   const el = $("#toast");
@@ -24,44 +27,59 @@ async function run<T>(btn: HTMLButtonElement | null, label: string, fn: () => Pr
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> ' + label; }
   try { return await fn(); }
   catch (e: any) { toast("⚠️ " + esc(prettyError(String(e?.message ?? e))), "err", 9000); console.error(e); }
-  finally { if (btn) { btn.disabled = false; btn.innerHTML = old!; } }
+  finally { if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = old!; } }
+}
+
+function renderHeader() {
+  $("#nav").innerHTML = [["#/", t("navPaid")], ["#/payments", t("navPayments")], ["#/arbitrate", t("navArb")], ["#/about", t("navAbout")]]
+    .map(([h, l]) => '<a href="' + h + '">' + l + "</a>").join("");
+  const lb = $("#lang"); lb.textContent = lang === "es" ? "EN" : "ES";
+  lb.onclick = () => { setLang(lang === "es" ? "en" : "es"); renderHeader(); renderWallet(); route(); };
 }
 
 function renderWallet() {
   const el = $("#wallet");
   if (!wallet) {
-    el.innerHTML = '<button id="connect" class="btn primary">Connect wallet</button>' +
-      (NET.name === "testnet" ? ' <button id="burner" class="btn ghost" title="Testnet only: key stored in this browser, funded by Friendbot">Try with test wallet</button>' : "");
-    $("#connect").onclick = () => run($("#connect") as HTMLButtonElement, "Connecting", async () => { wallet = await connectKit(); onWallet(); });
-    const b = $("#burner"); if (b) b.onclick = () => run(b as HTMLButtonElement, "Funding", async () => { wallet = await connectBurner(); onWallet(); });
+    el.innerHTML = '<button id="connect" class="btn primary">' + t("connect") + "</button>" +
+      (NET.name === "testnet" ? ' <button id="burner" class="btn ghost" title="' + t("testTip") + '">' + t("tryTest") + "</button>" : "");
+    $("#connect").onclick = () => run($("#connect") as HTMLButtonElement, t("connecting"), async () => { wallet = await connectKit(); onWallet(); });
+    const b = $("#burner"); if (b) b.onclick = () => run(b as HTMLButtonElement, t("funding"), async () => { wallet = await connectBurner(); onWallet(); });
   } else {
-    el.innerHTML = '<span class="pill">' + (wallet.kind === "burner" ? "🧪 test wallet " : "🔐 ") + short(wallet.address) +
-      '</span> <button id="disc" class="btn ghost sm">Disconnect</button>';
+    el.innerHTML = '<span class="pill" id="me" data-addr="' + wallet.address + '">' + (wallet.kind === "burner" ? "🧪 " + t("testWallet") + " " : "🔐 ") + short(wallet.address) +
+      '</span> <button id="disc" class="btn ghost sm">' + t("disconnect") + "</button>";
     $("#disc").onclick = async () => { await disconnect(); wallet = null; onWallet(); };
   }
 }
 function onWallet() { renderWallet(); route(); }
 
-// ---------- views ----------
-function statusBadge(s: string) { return '<span class="badge ' + s.toLowerCase() + '">' + s + "</span>"; }
-function amountOf(inv: Invoice) { const t = tokenByContract(inv.token); return fmt(inv.amount, t.decimals) + " " + t.symbol; }
+function statusBadge(s: string) { return '<span class="badge ' + s.toLowerCase() + '">' + statusLabel(s) + "</span>"; }
+function amountOf(inv: Invoice) { const tk = tokenByContract(inv.token); return fmt(inv.amount, tk.decimals) + " " + tk.symbol; }
 
+/** Make sure the connected wallet can hold a classic asset (USDC, EURC): add the trustline if missing. */
+async function ensureTrustline(contract: string) {
+  const tk = tokenByContract(contract);
+  if (!tk.classic || !wallet) return;
+  if ((await balance(tk, wallet.address)) !== null) return;
+  await addTrustline(wallet.address, wallet.sign, tk);
+  toast("✅ " + tk.symbol + " " + t("enabledToReceive"), "ok");
+}
+
+// ---------- seller ----------
 async function viewHome() {
   const app = $("#app");
-  app.innerHTML = '<section class="hero"><h1>Get paid in <span class="grad">USDC</span> with a link.</h1>' +
-    '<p>Create an invoice, share the link or QR on WhatsApp, Instagram or email. The buyer pays from any Stellar wallet in seconds. ' +
-    'Turn on <b>buyer protection</b> and the money waits in a Soroban escrow until the buyer confirms — or the review window ends.</p></section>' +
-    '<div class="grid"><form id="create" class="card"><h2>New payment link</h2>' +
-    '<label>What is it for?<input name="memo" maxlength="140" required placeholder="e.g. Trading course – lifetime access"></label>' +
-    '<div class="row"><label class="grow">Amount<input name="amount" inputmode="decimal" required placeholder="25.00"></label>' +
-    '<label>Asset<select name="token">' + NET.tokens.map((t) => '<option value="' + t.contract + '">' + t.symbol + "</option>").join("") + "</select></label></div>" +
-    '<label class="check"><input type="checkbox" name="escrow"> Buyer protection (escrow)</label>' +
-    '<label class="escrow-only">Buyer review window<select name="review"><option value="86400">1 day</option><option value="259200" selected>3 days</option><option value="604800">7 days</option><option value="1209600">14 days</option></select></label>' +
-    '<label>Link expires<select name="expires"><option value="0">Never</option><option value="86400">In 24 hours</option><option value="604800">In 7 days</option><option value="2592000">In 30 days</option></select></label>' +
-    '<button class="btn primary wide" id="create-btn">' + (wallet ? "Create link" : "Connect a wallet to create") + "</button>" +
+  app.innerHTML = '<section class="hero"><h1>' + t("heroA") + '<span class="grad">USDC</span>' + t("heroB") + "</h1><p>" + t("heroP") + "</p></section>" +
+    '<div class="grid"><form id="create" class="card"><h2>' + t("newLink") + "</h2>" +
+    "<label>" + t("whatFor") + '<input name="memo" maxlength="140" required placeholder="' + t("memoPh") + '"></label>' +
+    '<div class="row"><label class="grow">' + t("amount") + '<input name="amount" inputmode="decimal" required placeholder="25.00"></label>' +
+    "<label>" + t("asset") + '<select name="token">' + NET.tokens.map((x) => '<option value="' + x.contract + '">' + x.symbol + "</option>").join("") + "</select></label></div>" +
+    '<label class="check"><input type="checkbox" name="escrow"> ' + t("escrow") + "</label>" +
+    '<label class="escrow-only">' + t("review") + '<select name="review"><option value="86400">' + t("d1") + '</option><option value="259200" selected>' + t("d3") + '</option><option value="604800">' + t("d7") + '</option><option value="1209600">' + t("d14") + "</option></select></label>" +
+    '<label class="escrow-only">' + t("arbiter") + '<input name="arbiter" placeholder="G…" spellcheck="false" autocomplete="off"></label>' +
+    "<label>" + t("expires") + '<select name="expires"><option value="0">' + t("never") + '</option><option value="86400">' + t("in24") + '</option><option value="604800">' + t("in7") + '</option><option value="2592000">' + t("in30") + "</option></select></label>" +
+    '<button class="btn primary wide" id="create-btn">' + (wallet ? t("create") : t("connectToCreate")) + "</button>" +
     '<div id="created"></div></form>' +
-    '<div class="card"><div class="row between"><h2>Your invoices</h2><div><button class="btn ghost sm" id="csv">Export CSV</button> <button class="btn ghost sm" id="refresh">↻</button></div></div><div id="mine" class="list">' +
-    (wallet ? '<p class="muted">Loading…</p>' : '<p class="muted">Connect a wallet to see invoices you created.</p>') + "</div></div></div>";
+    '<div class="card"><div class="row between"><h2>' + t("yourInvoices") + '</h2><div><button type="button" class="btn ghost sm" id="csv">' + t("exportCsv") + '</button> <button type="button" class="btn ghost sm" id="refresh">↻</button></div></div><div id="mine" class="list">' +
+    (wallet ? '<p class="muted">' + t("loading") + "</p>" : '<p class="muted">' + t("connectToSee") + "</p>") + "</div></div></div>";
 
   const form = $("#create") as HTMLFormElement;
   const syncEscrow = () => form.classList.toggle("escrow", (form.elements.namedItem("escrow") as HTMLInputElement).checked);
@@ -72,21 +90,25 @@ async function viewHome() {
     if (!wallet) { $("#connect")?.click(); return; }
     const fd = new FormData(form);
     const token = tokenByContract(String(fd.get("token")));
-    run(btn, "Creating", async () => {
+    run(btn, t("creating"), async () => {
       const amount = parseAmount(String(fd.get("amount")), token.decimals);
-      const review = fd.get("escrow") ? Number(fd.get("review")) : 0;
+      const escrow = !!fd.get("escrow");
+      const review = escrow ? Number(fd.get("review")) : 0;
+      const arbiter = escrow ? String(fd.get("arbiter") ?? "").trim() : "";
+      if (arbiter && !StrKey.isValidEd25519PublicKey(arbiter)) throw new Error(t("badArbiter"));
       const exp = Number(fd.get("expires")); const expiresAt = exp ? Math.floor(Date.now() / 1000) + exp : 0;
-      const r = await api.create(wallet!.address, wallet!.sign, token.contract, amount, String(fd.get("memo")).trim(), review, expiresAt);
+      await ensureTrustline(token.contract); // the seller must be able to receive the asset
+      const memo = String(fd.get("memo")).trim();
+      const r = await api.create(wallet!.address, wallet!.sign, token.contract, amount, memo, review, expiresAt, arbiter || undefined);
       const id = Number(r.value);
       const url = payUrl(id);
-      const qr = await QRCode.toDataURL(url, { margin: 1, width: 220, color: { dark: "#fafafa", light: "#09090b" } });
-      $("#created").innerHTML = '<div class="share"><img src="' + qr + '" alt="QR"><div><b>Invoice #' + id + ' created</b> · tx ' + txLink(r.hash) +
-        '<input readonly value="' + url + '" id="link"><div class="row"><button type="button" class="btn sm" id="copy">Copy link</button>' +
-        '<a class="btn sm" target="_blank" href="https://wa.me/?text=' + encodeURIComponent("Pay " + fmt(amount, token.decimals) + " " + token.symbol + " — " + String(fd.get("memo")) + ": " + url) + '">Share on WhatsApp</a>' +
-        '<a class="btn sm ghost" href="#/pay/' + id + '">Open</a></div></div></div>';
-      $("#copy").onclick = () => { navigator.clipboard.writeText(url); toast("Link copied", "ok", 2000); };
+      $("#created").innerHTML = '<div class="share"><img src="' + (await qrOf(url)) + '" alt="QR"><div><b>' + t("invoice") + " #" + id + " " + t("created") + "</b> · tx " + txLink(r.hash) +
+        '<input readonly value="' + url + '" id="link"><div class="row"><button type="button" class="btn sm" id="copy">' + t("copy") + "</button>" +
+        '<a class="btn sm" target="_blank" href="https://wa.me/?text=' + encodeURIComponent(t("waPay") + " " + fmt(amount, token.decimals) + " " + token.symbol + " — " + memo + ": " + url) + '">' + t("whatsapp") + "</a>" +
+        '<a class="btn sm ghost" href="#/pay/' + id + '">' + t("open") + "</a></div></div></div>";
+      $("#copy").onclick = () => { navigator.clipboard.writeText(url); toast(t("copied"), "ok", 2000); };
       form.reset(); syncEscrow(); loadMine();
-      toast("✅ Payment link #" + id + " is live on Stellar " + NET.name, "ok");
+      toast("✅ " + t("live") + " " + NET.name + " (#" + id + ")", "ok");
     });
   };
   $("#refresh").onclick = () => loadMine();
@@ -100,116 +122,166 @@ async function loadMine() {
   const el = $("#mine");
   try {
     mineCache = await api.byMerchant(wallet.address);
-    if (!mineCache.length) { el.innerHTML = '<p class="muted">No invoices yet. Create your first payment link.</p>'; return; }
-    const paid = mineCache.filter((i) => i.status === "Paid" || i.status === "Released");
+    if (!mineCache.length) { el.innerHTML = '<p class="muted">' + t("noInvoices") + "</p>"; return; }
     const totals = new Map<string, bigint>();
-    for (const i of paid) totals.set(i.token, (totals.get(i.token) ?? 0n) + i.amount);
-    const held = mineCache.filter((i) => i.status === "Escrowed").length;
-    el.innerHTML = '<div class="stats">' + [...totals].map(([t, a]) => "<div><small>Received</small><b>" + fmt(a, tokenByContract(t).decimals) + " " + tokenByContract(t).symbol + "</b></div>").join("") +
-      "<div><small>In escrow</small><b>" + held + "</b></div><div><small>Open links</small><b>" + mineCache.filter((i) => i.status === "Open").length + "</b></div></div>" +
+    for (const i of mineCache) {
+      let got = 0n;
+      if (i.status === "Paid" || i.status === "Released") got = i.amount;
+      if (i.status === "Resolved") got = i.amount - (i.amount * BigInt(i.refundBps)) / 10000n;
+      if (got) totals.set(i.token, (totals.get(i.token) ?? 0n) + got);
+    }
+    const n = (s: string) => mineCache.filter((i) => i.status === s).length;
+    el.innerHTML = '<div class="stats">' + [...totals].map(([tk, a]) => "<div><small>" + t("received") + "</small><b>" + fmt(a, tokenByContract(tk).decimals) + " " + tokenByContract(tk).symbol + "</b></div>").join("") +
+      "<div><small>" + t("inEscrow") + "</small><b>" + n("Escrowed") + "</b></div><div><small>" + t("disputes") + "</small><b>" + n("Disputed") + "</b></div><div><small>" + t("openLinks") + "</small><b>" + n("Open") + "</b></div></div>" +
       mineCache.map(invoiceRow).join("");
     bindRowActions(el, loadMine);
   } catch (e: any) { el.innerHTML = '<p class="err">' + esc(prettyError(String(e?.message ?? e))) + "</p>"; }
 }
 
 function invoiceRow(inv: Invoice) {
-  const isMerchant = wallet?.address === inv.merchant, isPayer = wallet?.address === inv.payer;
+  const me = wallet?.address;
+  const isMerchant = me === inv.merchant, isPayer = me === inv.payer;
   const now = Date.now() / 1000;
-  const actions: string[] = ['<a class="btn sm ghost" href="#/pay/' + inv.id + '">View</a>'];
-  if (inv.status === "Open" && isMerchant) actions.push('<button class="btn sm ghost" data-copy="' + inv.id + '">Copy link</button><button class="btn sm danger" data-act="cancel" data-id="' + inv.id + '">Cancel</button>');
-  if (inv.status === "Escrowed" && isMerchant) {
-    actions.push('<button class="btn sm danger" data-act="refund" data-id="' + inv.id + '">Refund</button>');
-    if (now >= inv.paidAt + inv.reviewSecs) actions.push('<button class="btn sm primary" data-act="claim" data-id="' + inv.id + '">Claim</button>');
-  }
-  if (inv.status === "Escrowed" && isPayer) actions.push('<button class="btn sm primary" data-act="release" data-id="' + inv.id + '">Release funds</button>');
+  const actions: string[] = ['<a class="btn sm ghost" href="#/pay/' + inv.id + '">' + t("view") + "</a>"];
+  if (inv.status === "Open" && isMerchant) actions.push('<button class="btn sm ghost" data-copy="' + inv.id + '">' + t("copy") + '</button><button class="btn sm danger" data-act="cancel" data-id="' + inv.id + '">' + t("cancel") + "</button>");
+  if ((inv.status === "Escrowed" || inv.status === "Disputed") && isMerchant) actions.push('<button class="btn sm danger" data-act="refund" data-id="' + inv.id + '">' + t("refund") + "</button>");
+  if (inv.status === "Escrowed" && isMerchant && now >= inv.paidAt + inv.reviewSecs) actions.push('<button class="btn sm primary" data-act="claim" data-id="' + inv.id + '">' + t("claim") + "</button>");
+  if ((inv.status === "Escrowed" || inv.status === "Disputed") && isPayer) actions.push('<button class="btn sm primary" data-act="release" data-id="' + inv.id + '">' + t("release") + "</button>");
   return '<div class="inv"><div><b>#' + inv.id + "</b> " + esc(inv.memo) + '<div class="muted sm">' + when(inv.createdAt) +
-    (inv.payer ? " · paid by " + accLink(inv.payer) : "") + (inv.reviewSecs ? " · 🛡 escrow" : "") + '</div></div><div class="right"><b>' + amountOf(inv) + "</b> " + statusBadge(inv.status) +
-    '<div class="actions">' + actions.join("") + "</div></div></div>";
+    (inv.payer ? " · " + t("paidBy") + " " + accLink(inv.payer) : "") + (inv.reviewSecs ? " · 🛡 " + t("escrowTag") : "") + (inv.arbiter ? " · ⚖️ " + short(inv.arbiter) : "") +
+    '</div></div><div class="right"><b>' + amountOf(inv) + "</b> " + statusBadge(inv.status) + '<div class="actions">' + actions.join("") + "</div></div></div>";
 }
 
 function bindRowActions(root: HTMLElement, reload: () => void) {
-  root.querySelectorAll<HTMLButtonElement>("[data-copy]").forEach((b) => (b.onclick = () => { navigator.clipboard.writeText(payUrl(Number(b.dataset.copy))); toast("Link copied", "ok", 2000); }));
+  root.querySelectorAll<HTMLButtonElement>("[data-copy]").forEach((b) => (b.onclick = () => { navigator.clipboard.writeText(payUrl(Number(b.dataset.copy))); toast(t("copied"), "ok", 2000); }));
   root.querySelectorAll<HTMLButtonElement>("[data-act]").forEach((b) => (b.onclick = () => {
-    const act = b.dataset.act as "cancel" | "refund" | "claim" | "release"; const id = Number(b.dataset.id);
-    if ((act === "cancel" || act === "refund") && !confirm(act[0].toUpperCase() + act.slice(1) + " invoice #" + id + "?")) return;
-    run(b, "Signing", async () => { const r = await api[act](wallet!.address, wallet!.sign, id); toast("✅ " + act + " done · tx " + txLink(r.hash), "ok"); reload(); });
+    const act = b.dataset.act as "cancel" | "refund" | "claim" | "release" | "dispute"; const id = Number(b.dataset.id);
+    if (act !== "release" && !confirm(t("confirmQ") + " #" + id)) return;
+    run(b, t("signing"), async () => {
+      const r = await api[act](wallet!.address, wallet!.sign, id);
+      toast("✅ " + act + " " + t("done") + " · tx " + txLink(r.hash), "ok"); reload();
+    });
   }));
 }
 
 function exportCsv() {
-  if (!mineCache.length) return toast("Nothing to export yet");
-  const rows = [["id", "memo", "amount", "asset", "status", "escrow_review_secs", "payer", "created_at", "paid_at"]];
-  for (const i of mineCache) { const t = tokenByContract(i.token); rows.push([String(i.id), i.memo, fmt(i.amount, t.decimals).replace(/,/g, ""), t.symbol, i.status, String(i.reviewSecs), i.payer ?? "", new Date(i.createdAt * 1000).toISOString(), i.paidAt ? new Date(i.paidAt * 1000).toISOString() : ""]); }
+  if (!mineCache.length) return toast(t("nothingExport"));
+  const rows = [["id", "memo", "amount", "asset", "status", "escrow_review_secs", "arbiter", "refund_bps", "payer", "created_at", "paid_at"]];
+  for (const i of mineCache) { const tk = tokenByContract(i.token); rows.push([String(i.id), i.memo, fmt(i.amount, tk.decimals).replace(/,/g, ""), tk.symbol, i.status, String(i.reviewSecs), i.arbiter ?? "", String(i.refundBps), i.payer ?? "", new Date(i.createdAt * 1000).toISOString(), i.paidAt ? new Date(i.paidAt * 1000).toISOString() : ""]); }
   const csv = rows.map((r) => r.map((c) => '"' + c.replace(/"/g, '""') + '"').join(",")).join("\n");
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "cobro-invoices-" + NET.name + ".csv"; a.click();
 }
 
+// ---------- pay page ----------
 async function viewPay(id: number) {
   const app = $("#app");
-  app.innerHTML = '<div class="card pay"><p class="muted">Loading invoice #' + id + "…</p></div>";
+  app.innerHTML = '<div class="card pay"><p class="muted">' + t("loadingInv") + " #" + id + "…</p></div>";
   let inv: Invoice;
-  try { inv = await api.get(id); } catch (e: any) { app.innerHTML = '<div class="card pay"><h2>Invoice #' + id + '</h2><p class="err">' + esc(prettyError(String(e?.message ?? e))) + "</p></div>"; return; }
-  const t = tokenByContract(inv.token);
+  try { inv = await api.get(id); } catch (e: any) { app.innerHTML = '<div class="card pay"><h2>' + t("invoice") + " #" + id + '</h2><p class="err">' + esc(prettyError(String(e?.message ?? e))) + "</p></div>"; return; }
+  const tk = tokenByContract(inv.token);
   const now = Date.now() / 1000;
   const expired = inv.status === "Open" && inv.expiresAt && now > inv.expiresAt;
-  const isPayer = wallet?.address === inv.payer, isMerchant = wallet?.address === inv.merchant;
+  const me = wallet?.address;
+  const isPayer = me === inv.payer, isMerchant = me === inv.merchant, isArbiter = !!inv.arbiter && me === inv.arbiter;
+  const ends = inv.paidAt + inv.reviewSecs;
   let body = "";
   if (inv.status === "Open" && !expired) {
-    body = isMerchant ? '<p class="muted">This is your own invoice. Share this page with your customer:</p><div class="row"><input readonly value="' + payUrl(id) + '"><button class="btn sm" id="copy">Copy</button></div><div id="qr"></div>'
-      : wallet ? '<div id="bal" class="muted sm"></div><button class="btn primary wide big" id="pay">Pay ' + fmt(inv.amount, t.decimals) + " " + t.symbol + "</button>"
-      : '<button class="btn primary wide big" id="pay-connect">Connect wallet to pay</button>' + (NET.name === "testnet" ? '<button class="btn ghost wide" id="pay-burner">Try with a test wallet</button>' : "");
-  } else if (expired) body = '<p class="err">This payment link expired on ' + when(inv.expiresAt) + ".</p>";
+    body = isMerchant ? '<p class="muted">' + t("ownInvoice") + '</p><div class="row"><input readonly value="' + payUrl(id) + '"><button class="btn sm" id="copy">' + t("copy") + '</button></div><div id="qr"></div>'
+      : wallet ? '<div id="bal" class="muted sm"></div><button class="btn primary wide big" id="pay">' + t("pay") + " " + fmt(inv.amount, tk.decimals) + " " + tk.symbol + "</button>"
+      : '<button class="btn primary wide big" id="pay-connect">' + t("connectToPay") + "</button>" + (NET.name === "testnet" ? '<button class="btn ghost wide" id="pay-burner">' + t("tryTestPay") + "</button>" : "");
+  } else if (expired) body = '<p class="err">' + t("expiredOn") + " " + when(inv.expiresAt) + ".</p>";
   else if (inv.status === "Escrowed") {
-    const ends = inv.paidAt + inv.reviewSecs;
-    body = '<p>🛡 Paid on ' + when(inv.paidAt) + '. Funds are held in escrow by the contract.</p><p class="muted sm">Buyer review window ends ' + when(ends) + ". After that the seller can claim the funds.</p>" +
-      (isPayer ? '<button class="btn primary wide" data-act="release" data-id="' + id + '">I received it — release funds</button>' : "") +
-      (isMerchant ? '<button class="btn danger wide" data-act="refund" data-id="' + id + '">Refund buyer</button>' + (now >= ends ? '<button class="btn primary wide" data-act="claim" data-id="' + id + '">Claim funds</button>' : "") : "");
-  } else body = "<p>" + ({ Paid: "✅ Paid on " + when(inv.paidAt) + " by " + accLink(inv.payer!), Released: "✅ Paid and released to the seller.", Refunded: "↩️ Refunded to the buyer.", Cancelled: "This invoice was cancelled by the seller." } as any)[inv.status] + "</p>";
+    body = "<p>🛡 " + t("escrowHeld", { d: when(inv.paidAt) }) + '</p><p class="muted sm">' + t("windowEnds", { d: when(ends) }) + "</p>" +
+      (isPayer ? '<button class="btn primary wide" data-act="release" data-id="' + id + '">' + t("iReceived") + "</button>" +
+        (inv.arbiter && now < ends ? '<p class="muted sm">' + t("disputeHint") + '</p><button class="btn danger wide" data-act="dispute" data-id="' + id + '">' + t("disputeBtn") + "</button>" : "") : "") +
+      (isMerchant ? '<button class="btn danger wide" data-act="refund" data-id="' + id + '">' + t("refundBuyer") + "</button>" + (now >= ends ? '<button class="btn primary wide" data-act="claim" data-id="' + id + '">' + t("claimFunds") + "</button>" : "") : "");
+  } else if (inv.status === "Disputed") {
+    body = "<p>" + t("disputedTxt") + "</p>" +
+      (isArbiter ? '<div class="resolve"><label>' + t("resolveAs") + ' <select id="split"><option value="10000">100%</option><option value="7500">75%</option><option value="5000" selected>50%</option><option value="2500">25%</option><option value="0">0%</option></select></label><button class="btn primary wide" id="resolve">' + t("resolve") + "</button></div>" : "") +
+      (isPayer ? '<button class="btn primary wide" data-act="release" data-id="' + id + '">' + t("iReceived") + "</button>" : "") +
+      (isMerchant ? '<button class="btn danger wide" data-act="refund" data-id="' + id + '">' + t("refundBuyer") + "</button>" : "");
+  } else {
+    const txt: Record<string, string> = { Paid: t("paidOn", { d: when(inv.paidAt), a: inv.payer ? accLink(inv.payer) : "" }), Released: t("releasedTxt"), Refunded: t("refundedTxt"), Cancelled: t("cancelledTxt"), Resolved: t("resolvedTxt", { p: inv.refundBps / 100 }) };
+    body = "<p>" + (txt[inv.status] ?? inv.status) + "</p>";
+  }
 
-  app.innerHTML = '<div class="card pay"><div class="row between"><span class="muted">Invoice #' + id + "</span>" + statusBadge(expired ? "Expired" : inv.status) + "</div>" +
-    '<div class="amount">' + fmt(inv.amount, t.decimals) + " <span>" + t.symbol + "</span></div><h2>" + esc(inv.memo) + "</h2>" +
-    '<dl><dt>Pay to</dt><dd>' + accLink(inv.merchant) + "</dd><dt>Protection</dt><dd>" + (inv.reviewSecs ? "🛡 Escrow · " + Math.round(inv.reviewSecs / 86400) + " day review" : "Direct payment") + "</dd>" +
-    (inv.expiresAt ? "<dt>Expires</dt><dd>" + when(inv.expiresAt) + "</dd>" : "") + "<dt>Network</dt><dd>Stellar " + NET.name + "</dd></dl>" +
+  app.innerHTML = '<div class="card pay"><div class="row between"><span class="muted">' + t("invoice") + " #" + id + "</span>" + statusBadge(expired ? "Expired" : inv.status) + "</div>" +
+    '<div class="amount">' + fmt(inv.amount, tk.decimals) + " <span>" + tk.symbol + "</span></div><h2>" + esc(inv.memo) + "</h2>" +
+    "<dl><dt>" + t("payTo") + "</dt><dd>" + accLink(inv.merchant) + "</dd><dt>" + t("protection") + "</dt><dd>" + (inv.reviewSecs ? t("escrowDays", { n: Math.round(inv.reviewSecs / 86400) }) : t("direct")) + "</dd>" +
+    (inv.arbiter ? "<dt>" + t("arbiterL") + "</dt><dd>⚖️ " + accLink(inv.arbiter) + "</dd>" : "") +
+    (inv.expiresAt ? "<dt>" + t("expiresL") + "</dt><dd>" + when(inv.expiresAt) + "</dd>" : "") + "<dt>" + t("network") + "</dt><dd>Stellar " + NET.name + "</dd></dl>" +
     '<div id="paybox">' + body + '</div><div id="receipt"></div></div>';
 
-  $("#copy") && ($("#copy").onclick = () => { navigator.clipboard.writeText(payUrl(id)); toast("Link copied", "ok", 2000); });
-  if ($("#qr")) $("#qr").innerHTML = '<img class="qr" src="' + (await QRCode.toDataURL(payUrl(id), { margin: 1, width: 220, color: { dark: "#fafafa", light: "#09090b" } })) + '">';
-  $("#pay-connect") && ($("#pay-connect").onclick = () => run($("#pay-connect") as HTMLButtonElement, "Connecting", async () => { wallet = await connectKit(); onWallet(); }));
-  $("#pay-burner") && ($("#pay-burner").onclick = () => run($("#pay-burner") as HTMLButtonElement, "Funding", async () => { wallet = await connectBurner(); onWallet(); }));
+  if ($("#copy")) $("#copy").onclick = () => { navigator.clipboard.writeText(payUrl(id)); toast(t("copied"), "ok", 2000); };
+  if ($("#qr")) $("#qr").innerHTML = '<img class="qr" src="' + (await qrOf(payUrl(id))) + '">';
+  if ($("#pay-connect")) $("#pay-connect").onclick = () => run($("#pay-connect") as HTMLButtonElement, t("connecting"), async () => { wallet = await connectKit(); onWallet(); });
+  if ($("#pay-burner")) $("#pay-burner").onclick = () => run($("#pay-burner") as HTMLButtonElement, t("funding"), async () => { wallet = await connectBurner(); onWallet(); });
+  if ($("#resolve")) $("#resolve").onclick = () => run($("#resolve") as HTMLButtonElement, t("signing"), async () => {
+    const r = await api.resolve(wallet!.address, wallet!.sign, id, Number(($("#split") as HTMLSelectElement).value));
+    await viewPay(id); $("#receipt").innerHTML = '<div class="ok-box">⚖️ tx ' + txLink(r.hash) + "</div>";
+  });
   bindRowActions($("#paybox"), () => viewPay(id));
-  if ($("#pay") && wallet) {
-    const bal = await balance(t, wallet.address);
-    if (bal === null && t.classic) {
-      $("#bal").innerHTML = "Your wallet can't hold " + t.symbol + ' yet. <button class="btn sm" id="trust">Enable ' + t.symbol + "</button>";
-      $("#trust").onclick = () => run($("#trust") as HTMLButtonElement, "Signing", async () => { await addTrustline(wallet!.address, wallet!.sign, t); toast(t.symbol + " enabled", "ok"); viewPay(id); });
-    } else if (bal !== null) $("#bal").innerHTML = "Your balance: " + fmt(bal, t.decimals) + " " + t.symbol + (bal < inv.amount ? ' <span class="err">— not enough</span>' : "");
-    $("#pay").onclick = () => run($("#pay") as HTMLButtonElement, "Confirm in wallet", async () => {
-      const r = await api.pay(wallet!.address, wallet!.sign, id);
-      await viewPay(id);
-      $("#receipt").innerHTML = '<div class="ok-box">✅ Payment confirmed on Stellar · tx ' + txLink(r.hash) + "</div>";
-    });
-  }
+  if ($("#pay") && wallet) await renderBalance(inv, id);
 }
 
-async function viewPayments() {
+async function renderBalance(inv: Invoice, id: number) {
+  const tk = tokenByContract(inv.token);
+  const bal = await balance(tk, wallet!.address);
+  const box = $("#bal"); if (!box) return;
+  if (bal === null && tk.classic) {
+    box.innerHTML = t("cantHold", { s: tk.symbol }) + ' <button class="btn sm" id="trust">' + t("enable", { s: tk.symbol }) + "</button>";
+    $("#trust").onclick = () => run($("#trust") as HTMLButtonElement, t("enabling"), async () => { await addTrustline(wallet!.address, wallet!.sign, tk); await renderBalance(inv, id); });
+  } else if (bal !== null) {
+    box.innerHTML = t("balance") + ": " + fmt(bal, tk.decimals) + " " + tk.symbol + (bal < inv.amount ? ' <span class="err">' + t("notEnough") + "</span>" : "");
+    if (bal < inv.amount && tk.classic) {
+      const need = inv.amount - bal;
+      const q = await quoteSwap(tk, need).catch(() => null);
+      if (q) {
+        box.innerHTML += '<br><button class="btn sm" id="swap">' + t("swap", { a: fmt(need, tk.decimals), s: tk.symbol, x: Number(q.xlm).toFixed(2) }) + "</button>";
+        $("#swap").onclick = () => run($("#swap") as HTMLButtonElement, t("swapping"), async () => {
+          const r = await swapXlmFor(wallet!.address, wallet!.sign, tk, need); toast("✅ " + t("swapped") + " · tx " + txLink(r.hash), "ok"); await renderBalance(inv, id);
+        });
+      }
+    }
+  }
+  $("#pay").onclick = () => run($("#pay") as HTMLButtonElement, t("confirmWallet"), async () => {
+    const r = await api.pay(wallet!.address, wallet!.sign, id);
+    await viewPay(id);
+    $("#receipt").innerHTML = '<div class="ok-box">' + t("payOk") + " " + txLink(r.hash) + "</div>";
+  });
+}
+
+async function viewList(kind: "payer" | "arbiter") {
   const app = $("#app");
-  app.innerHTML = '<div class="card"><h2>My payments</h2><p class="muted sm">Invoices you paid. Release escrowed funds once you receive what you bought.</p><div id="paid" class="list">' + (wallet ? "Loading…" : "Connect a wallet first.") + "</div></div>";
+  const title = kind === "payer" ? t("myPayments") : t("arbTitle");
+  const hint = kind === "payer" ? t("myPaymentsHint") : t("arbHint") + (wallet ? ' <code id="arb-addr">' + wallet.address + "</code>" : "");
+  app.innerHTML = '<div class="card"><h2>' + title + '</h2><p class="muted sm">' + hint + '</p><div id="lst" class="list">' + (wallet ? t("loading") : t("connectFirst")) + "</div></div>";
   if (!wallet) return;
   try {
-    const list = await api.byPayer(wallet.address);
-    $("#paid").innerHTML = list.length ? list.map(invoiceRow).join("") : '<p class="muted">No payments yet.</p>';
-    bindRowActions($("#paid"), viewPayments);
-  } catch (e: any) { $("#paid").innerHTML = '<p class="err">' + esc(prettyError(String(e?.message ?? e))) + "</p>"; }
+    const list = kind === "payer" ? await api.byPayer(wallet.address) : await api.byArbiter(wallet.address);
+    $("#lst").innerHTML = list.length ? list.map(invoiceRow).join("") : '<p class="muted">' + (kind === "payer" ? t("noPayments") : t("noArb")) + "</p>";
+    bindRowActions($("#lst"), () => viewList(kind));
+  } catch (e: any) { $("#lst").innerHTML = '<p class="err">' + esc(prettyError(String(e?.message ?? e))) + "</p>"; }
 }
 
 function viewAbout() {
-  $("#app").innerHTML = '<div class="card prose"><h2>How Cobro works</h2><ol>' +
-    "<li><b>Create</b> — the seller signs a <code>create</code> call on the Cobro Soroban contract: asset, amount, memo, optional escrow window and expiry. Nothing is custodied by us; there is no backend.</li>" +
-    "<li><b>Share</b> — every invoice has a permanent link and QR (<code>#/pay/&lt;id&gt;</code>). Send it on WhatsApp, Instagram, email or print it.</li>" +
-    "<li><b>Pay</b> — the buyer connects any Stellar wallet (Varial/Freighter, xBull, Lobstr, Albedo, Hana, Ledger, WalletConnect…) and signs <code>pay</code>. Direct invoices settle to the seller instantly; escrow invoices are held by the contract.</li>" +
-    "<li><b>Settle</b> — in escrow the buyer can <code>release</code> at any time, the seller can <code>refund</code>, and if the buyer goes silent the seller can <code>claim</code> after the review window.</li></ol>" +
-    "<p>Contract: <a target=\"_blank\" href=\"" + NET.explorer + "/contract/" + NET.contractId + "\"><code>" + NET.contractId + "</code></a> on Stellar " + NET.name + ".</p>" +
-    '<p class="muted">The “test wallet” button creates a key stored only in your browser and funds it with Friendbot. It exists only on testnet so you can try the flow without an extension.</p></div>';
+  const es = lang === "es";
+  const items = es ? [
+    "<b>Crear</b>: el vendedor firma <code>create</code> en el contrato Soroban de Cobro (moneda, monto, concepto, escrow opcional, árbitro opcional y vencimiento). No hay servidor ni custodia.",
+    "<b>Compartir</b>: cada factura tiene un link permanente y un QR (<code>#/pay/&lt;id&gt;</code>) para WhatsApp, Instagram o email.",
+    "<b>Pagar</b>: el comprador conecta cualquier wallet de Stellar y firma <code>pay</code>. Si no tiene USDC, la app lo cambia desde XLM en el DEX de Stellar. Pago directo = llega al vendedor al instante; escrow = el contrato lo guarda.",
+    "<b>Liquidar</b>: en escrow el comprador puede <code>release</code>, el vendedor puede <code>refund</code>, y si el comprador no responde el vendedor hace <code>claim</code> al terminar el plazo.",
+    "<b>Disputa</b>: si hay árbitro, el comprador puede abrir <code>dispute</code> dentro del plazo. Los fondos se congelan y el árbitro hace <code>resolve</code> eligiendo qué % vuelve al comprador.",
+  ] : [
+    "<b>Create</b>: the seller signs <code>create</code> on the Cobro Soroban contract (asset, amount, memo, optional escrow, optional arbiter, expiry). No backend, no custody.",
+    "<b>Share</b>: every invoice has a permanent link and QR (<code>#/pay/&lt;id&gt;</code>) for WhatsApp, Instagram or email.",
+    "<b>Pay</b>: the buyer connects any Stellar wallet and signs <code>pay</code>. No USDC? The app swaps it from XLM on the Stellar DEX. Direct = settles to the seller instantly; escrow = held by the contract.",
+    "<b>Settle</b>: in escrow the buyer can <code>release</code>, the seller can <code>refund</code>, and if the buyer goes silent the seller can <code>claim</code> after the review window.",
+    "<b>Dispute</b>: with an arbiter, the buyer can <code>dispute</code> inside the window. Funds freeze and the arbiter calls <code>resolve</code> choosing what % goes back to the buyer.",
+  ];
+  $("#app").innerHTML = '<div class="card prose"><h2>' + t("aboutTitle") + "</h2><ol>" + items.map((x) => "<li>" + x + "</li>").join("") + "</ol>" +
+    '<p>Contract: <a target="_blank" href="' + NET.explorer + "/contract/" + NET.contractId + '"><code>' + NET.contractId + "</code></a> · Stellar " + NET.name + ".</p>" +
+    '<p class="muted">' + t("testTip") + ".</p></div>";
 }
 
 function route() {
@@ -217,7 +289,8 @@ function route() {
   document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === h));
   const m = h.match(/^#\/pay\/(\d+)/);
   if (m) return viewPay(Number(m[1]));
-  if (h.startsWith("#/payments")) return viewPayments();
+  if (h.startsWith("#/payments")) return viewList("payer");
+  if (h.startsWith("#/arbitrate")) return viewList("arbiter");
   if (h.startsWith("#/about")) return viewAbout();
   return viewHome();
 }
@@ -225,5 +298,5 @@ function route() {
 $("#net").textContent = NET.name;
 const cl = $("#contract-link") as HTMLAnchorElement; cl.href = NET.explorer + "/contract/" + NET.contractId; cl.textContent = short(NET.contractId);
 window.addEventListener("hashchange", route);
-renderWallet(); route();
+renderHeader(); renderWallet(); route();
 restore().then((w) => { if (w) { wallet = w; onWallet(); } });
