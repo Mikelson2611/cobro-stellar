@@ -1,3 +1,0 @@
-file '1-seller.mp4'
-file '2-buyer.mp4'
-file '3-dashboard.mp4'

@@ -5,3 +5,4 @@ dist/
 logs/
 *.mp4
 .secrets/
+video/
